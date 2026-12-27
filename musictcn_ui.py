@@ -26,10 +26,16 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Dict, List, Optional
 
+from app_paths import resource_path, user_data_path
 from audio_plugins import (
+    AUDIO_EXTENSIONS,
+    LocalAudioBackend,
     PluginRegistry,
     VolumeController,
     abrir_url_streaming,
+    escanear_carpeta_audio,
+    obtener_duracion_archivo,
+    parsear_metadata_archivo,
 )
 from equalizer_plugin import WinampEqualizerPlugin
 from gestor_musica_v7 import CatalogoMusical
@@ -49,9 +55,10 @@ from themes import (
 )
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-RUTA_DATOS = os.path.join(BASE_DIR, "datos", "canciones_v7.json")
-RUTA_CATEGORIAS = os.path.join(BASE_DIR, "datos", "categorias.json")
-RUTA_SKINS_CUSTOM = os.path.join(BASE_DIR, "datos", "skins_custom.json")
+RUTA_DATOS = resource_path("datos", "canciones_v7.json")
+RUTA_CATEGORIAS = resource_path("datos", "categorias.json")
+RUTA_ICONO_PNG = resource_path("assets", "musictcn.png")
+RUTA_SKINS_CUSTOM = user_data_path("skins_custom.json")
 
 
 def formatear_tiempo(segundos: int) -> str:
@@ -185,9 +192,18 @@ class MusicTCNApp(tk.Tk):
         self.plugins = PluginRegistry()
         self.eq_plugin = WinampEqualizerPlugin()
         self.plugins.registrar(self.eq_plugin, activar=True)
+        self.audio_backend = LocalAudioBackend()
+        self._restaurar_archivos_locales()
         self._eq_updating = False
         self._eq_sliders: Dict[str, tk.Scale] = {}
         self._eq_val_labels: Dict[str, tk.Label] = {}
+        self._icon_img = None
+        if os.path.exists(RUTA_ICONO_PNG):
+            try:
+                self._icon_img = tk.PhotoImage(file=RUTA_ICONO_PNG)
+                self.iconphoto(True, self._icon_img)
+            except Exception:
+                pass
 
         # Estado de reproducción
         self.playlist: List[Cancion] = self.catalogo.listar()
@@ -530,7 +546,7 @@ class MusicTCNApp(tk.Tk):
 
         self.lbl_eq_title = tk.Label(
             parent,
-            text=f"{self.eq_plugin.nombre} v{self.eq_plugin.version} — filtro DSP activo en reproducción local (mpv/ffplay)",
+            text=f"{self.eq_plugin.nombre} — Motor: {self.audio_backend.estado_motor()}",
             font=("Courier", 7),
         )
         self.lbl_eq_title.pack(anchor="w", pady=(3, 0))
@@ -602,11 +618,13 @@ class MusicTCNApp(tk.Tk):
         actions = self._reg(tk.Frame(self.tab_playlist), "panel")
         actions.pack(fill="x", pady=(4, 0))
 
-        b_cfg = {"font": ("Courier", 8, "bold"), "bd": 1, "relief": "raised", "padx": 6, "cursor": "hand2"}
-        self._reg(tk.Button(actions, text="Reproducir", command=self._play_selected_playlist, **b_cfg), "btn").pack(side="left", padx=1)
-        self._reg(tk.Button(actions, text="Importar Playlist", command=self._importar_playlist_ui, **b_cfg), "btn").pack(side="left", padx=1)
-        self._reg(tk.Button(actions, text="Exportar M3U8", command=lambda: self._exportar_playlist_ui("m3u8"), **b_cfg), "btn").pack(side="left", padx=1)
-        self._reg(tk.Button(actions, text="Exportar JSON", command=lambda: self._exportar_playlist_ui("json"), **b_cfg), "btn").pack(side="left", padx=1)
+        b_cfg = {"font": ("Courier", 8, "bold"), "bd": 1, "relief": "raised", "padx": 5, "cursor": "hand2"}
+        self._reg(tk.Button(actions, text="Reproducir", command=self._play_selected_playlist, **b_cfg), "btn_play").pack(side="left", padx=1)
+        self._reg(tk.Button(actions, text="+ Archivos", command=self._agregar_archivos_locales_ui, **b_cfg), "btn").pack(side="left", padx=1)
+        self._reg(tk.Button(actions, text="+ Carpeta", command=self._agregar_carpeta_local_ui, **b_cfg), "btn").pack(side="left", padx=1)
+        self._reg(tk.Button(actions, text="Importar", command=self._importar_playlist_ui, **b_cfg), "btn").pack(side="left", padx=1)
+        self._reg(tk.Button(actions, text="M3U8", command=lambda: self._exportar_playlist_ui("m3u8"), **b_cfg), "btn").pack(side="right", padx=1)
+        self._reg(tk.Button(actions, text="JSON", command=lambda: self._exportar_playlist_ui("json"), **b_cfg), "btn").pack(side="right", padx=1)
 
     # ------------------------------------------------------------------
     # PESTAÑA 2: SYNC SPOTIFY ↔ YOUTUBE MUSIC
@@ -832,6 +850,102 @@ class MusicTCNApp(tk.Tk):
         self.play_track_at(int(sel[0]))
 
     # ------------------------------------------------------------------
+    # ARCHIVOS LOCALES (AUDIO REAL EN PC)
+    # ------------------------------------------------------------------
+    def _restaurar_archivos_locales(self):
+        existentes = {c.titulo.lower() for c in self.catalogo.listar()}
+        for link in list(self.sync_manager.store.links.values()):
+            if not link.tiene_archivo_local():
+                continue
+            if link.titulo.lower() in existentes:
+                continue
+            try:
+                cancion = Cancion(
+                    id_cancion=self.catalogo.siguiente_id(),
+                    titulo=link.titulo,
+                    artista=link.artista,
+                    genero="local",
+                    anio=2025,
+                    popularidad=70,
+                )
+                self.catalogo.agregar_cancion(cancion)
+                nuevo_link = self.sync_manager.store.obtener_link(cancion)
+                nuevo_link.local_path = link.local_path
+                nuevo_link.duracion_seg = link.duracion_seg
+                existentes.add(link.titulo.lower())
+            except ValueError:
+                pass
+
+    def _agregar_archivos_locales_ui(self):
+        patrones = " ".join(f"*{ext}" for ext in AUDIO_EXTENSIONS)
+        rutas = filedialog.askopenfilenames(
+            title="Elegir archivos de música",
+            filetypes=[("Audio", patrones), ("Todos", "*.*")],
+        )
+        if not rutas:
+            return
+        self._importar_rutas_audio(list(rutas))
+
+    def _agregar_carpeta_local_ui(self):
+        carpeta = filedialog.askdirectory(title="Elegir carpeta de música")
+        if not carpeta:
+            return
+        rutas = escanear_carpeta_audio(carpeta)
+        if not rutas:
+            messagebox.showinfo("Sin archivos", "No se encontraron archivos de audio soportados en esa carpeta.")
+            return
+        self._importar_rutas_audio(rutas)
+
+    def _importar_rutas_audio(self, rutas: List[str]):
+        agregadas = 0
+        ultima_idx: Optional[int] = None
+        for ruta in rutas:
+            titulo, artista = parsear_metadata_archivo(ruta)
+            dur = obtener_duracion_archivo(ruta, default=210)
+            existente = self.catalogo.buscar_titulo_exacto(titulo)
+            if existente is not None:
+                link = self.sync_manager.store.obtener_link(existente)
+                link.local_path = ruta
+                link.duracion_seg = dur
+                cancion = existente
+            else:
+                # Evitar colisión de títulos duplicados agregando sufijo numérico
+                titulo_unico = titulo
+                n = 2
+                while self.catalogo.buscar_titulo_exacto(titulo_unico) is not None:
+                    titulo_unico = f"{titulo} ({n})"
+                    n += 1
+                cancion = Cancion(
+                    id_cancion=self.catalogo.siguiente_id(),
+                    titulo=titulo_unico,
+                    artista=artista,
+                    genero="local",
+                    anio=2025,
+                    popularidad=75,
+                )
+                self.catalogo.agregar_cancion(cancion)
+                link = self.sync_manager.store.obtener_link(cancion)
+                link.local_path = ruta
+                link.duracion_seg = dur
+                agregadas += 1
+            if cancion in self.catalogo.listar():
+                ultima_idx = self.catalogo.listar().index(cancion)
+        self.sync_manager.store.guardar_links()
+        self.filtro_var.set("Todas")
+        self._refrescar_playlist()
+        if agregadas > 0 and not self.audio_backend.disponible():
+            messagebox.showinfo(
+                "Motor de audio no detectado",
+                "Tus archivos se agregaron a la lista.\n\n"
+                "Para escuchar audio real con ecualizador en tu PC instalá mpv o ffmpeg:\n"
+                "• Windows: winget install mpv\n"
+                "• Linux:   sudo apt install mpv\n"
+                "• macOS:   brew install mpv",
+            )
+        if ultima_idx is not None and len(rutas) == 1 and ultima_idx < len(self.playlist):
+            self.play_track_at(ultima_idx)
+
+    # ------------------------------------------------------------------
     # REPRODUCCIÓN, VOLUMEN Y EQ
     # ------------------------------------------------------------------
     def _duracion_actual(self) -> int:
@@ -850,12 +964,34 @@ class MusicTCNApp(tk.Tk):
             text=f"{cancion.genero} • {cancion.anio} • Pop: {cancion.popularidad} • {link.etiqueta_corta()}"
         )
         self.lbl_duration.configure(text=f"/ {formatear_tiempo(link.duracion_seg)}")
-        self.lbl_meta_chips.configure(text=f"WEB • {self.sync_manager.plataforma_activa.upper()}")
+        modo = "AUDIO LOCAL" if link.tiene_archivo_local() else f"WEB • {self.sync_manager.plataforma_activa.upper()}"
+        self.lbl_meta_chips.configure(text=modo)
         self.lbl_clock.configure(text=formatear_tiempo(int(self.elapsed_sec)))
         self.listbox_playlist.selection_clear(0, "end")
         if 0 <= self.current_index < self.listbox_playlist.size():
             self.listbox_playlist.selection_set(self.current_index)
             self.listbox_playlist.see(self.current_index)
+
+    def _iniciar_audio_real_si_aplica(self, cancion: Cancion, start_sec: float = 0.0):
+        link = self.sync_manager.store.obtener_link(cancion)
+        if link.tiene_archivo_local() and self.audio_backend.disponible():
+            af = self.eq_plugin.construir_filtro_ffmpeg()
+            self.audio_backend.reproducir_archivo(
+                link.local_path,  # type: ignore[arg-type]
+                volumen=self.volume.nivel_efectivo,
+                af_filter=af,
+                start_sec=start_sec,
+            )
+        else:
+            self.audio_backend.detener()
+
+    def _aplicar_eq_en_vivo_al_audio(self):
+        if self.audio_backend.esta_reproduciendo():
+            af = self.eq_plugin.construir_filtro_ffmpeg()
+            if not self.audio_backend.set_filtro_eq(af) and self.playlist:
+                link = self.sync_manager.store.obtener_link(self.playlist[self.current_index])
+                if link.tiene_archivo_local() and self.audio_backend.herramienta == "ffplay":
+                    self._iniciar_audio_real_si_aplica(self.playlist[self.current_index], start_sec=self.elapsed_sec)
 
     def play_track(self):
         if not self.playlist:
@@ -863,6 +999,11 @@ class MusicTCNApp(tk.Tk):
         if self.paused:
             self.playing = True
             self.paused = False
+            if self.audio_backend.esta_reproduciendo():
+                if not self.audio_backend.set_pausa(False):
+                    self._iniciar_audio_real_si_aplica(self.playlist[self.current_index], start_sec=self.elapsed_sec)
+            else:
+                self._iniciar_audio_real_si_aplica(self.playlist[self.current_index], start_sec=self.elapsed_sec)
             self._actualizar_estado_status()
             return
         self.play_track_at(self.current_index)
@@ -875,19 +1016,25 @@ class MusicTCNApp(tk.Tk):
         self.seek_slider.set(0)
         self.playing = True
         self.paused = False
-        self._mostrar_cancion(self.playlist[index])
+        cancion = self.playlist[index]
+        self._mostrar_cancion(cancion)
+        self._iniciar_audio_real_si_aplica(cancion, start_sec=0.0)
         self._actualizar_estado_status()
 
     def pause_track(self):
         if self.playing:
             self.playing = False
             self.paused = True
+            if self.audio_backend.esta_reproduciendo():
+                if not self.audio_backend.set_pausa(True):
+                    self.audio_backend.detener()
             self._actualizar_estado_status()
 
     def stop_track(self):
         self.playing = False
         self.paused = False
         self.elapsed_sec = 0.0
+        self.audio_backend.detener()
         self.seek_slider.set(0)
         self.lbl_clock.configure(text="00:00")
         self._actualizar_estado_status()
@@ -918,6 +1065,9 @@ class MusicTCNApp(tk.Tk):
         dur = self._duracion_actual()
         self.elapsed_sec = (pct / 100.0) * dur
         self.lbl_clock.configure(text=formatear_tiempo(int(self.elapsed_sec)))
+        if self.playing and self.playlist and self.audio_backend.esta_reproduciendo():
+            if not self.audio_backend.seek(self.elapsed_sec):
+                self._iniciar_audio_real_si_aplica(self.playlist[self.current_index], start_sec=self.elapsed_sec)
 
     def _on_vol_slider(self, val: float):
         self.volume.set_nivel(int(round(val)))
@@ -929,6 +1079,8 @@ class MusicTCNApp(tk.Tk):
         self.cfg.volumen = nivel
         self.cfg.silenciado = silenciado
         self.sync_manager.store.guardar_config()
+        if self.audio_backend.esta_reproduciendo():
+            self.audio_backend.set_volumen(self.volume.nivel_efectivo)
         self._actualizar_volumen_ui()
 
     def _actualizar_volumen_ui(self):
@@ -960,6 +1112,7 @@ class MusicTCNApp(tk.Tk):
     def _toggle_eq_on(self):
         self.eq_plugin.set_activo(not self.eq_plugin.activo())
         self.eq_plugin.guardar_estado()
+        self._aplicar_eq_en_vivo_al_audio()
         self._sync_eq_ui_from_plugin()
 
     def _toggle_eq_auto(self):
@@ -967,12 +1120,14 @@ class MusicTCNApp(tk.Tk):
         if self.eq_plugin.auto and self.playlist:
             self.eq_plugin.aplicar_auto_por_genero(self.playlist[self.current_index].genero)
         self.eq_plugin.guardar_estado()
+        self._aplicar_eq_en_vivo_al_audio()
         self._sync_eq_ui_from_plugin()
 
     def _on_eq_preset_selected(self, _event=None):
         nombre = self.eq_preset_var.get()
         if self.eq_plugin.aplicar_preset(nombre):
             self.eq_plugin.guardar_estado()
+            self._aplicar_eq_en_vivo_al_audio()
             self._sync_eq_ui_from_plugin()
 
     def _guardar_eq_preset_ui(self):
@@ -1002,6 +1157,7 @@ class MusicTCNApp(tk.Tk):
     def _reset_eq_ui(self):
         self.eq_plugin.reset()
         self.eq_plugin.guardar_estado()
+        self._aplicar_eq_en_vivo_al_audio()
         self._sync_eq_ui_from_plugin()
 
     def _on_preamp_change(self, valor: str):
@@ -1009,6 +1165,7 @@ class MusicTCNApp(tk.Tk):
             return
         self.eq_plugin.set_preamp(float(valor))
         self.lbl_preamp_val.configure(text=f"{self.eq_plugin.preamp:+.1f}")
+        self._aplicar_eq_en_vivo_al_audio()
         self._dibujar_curva_eq()
 
     def _on_eq_band_change(self, banda: str, valor: str):
@@ -1018,6 +1175,7 @@ class MusicTCNApp(tk.Tk):
         self.eq_plugin.set_ganancia(banda, db)
         self._eq_val_labels[banda].configure(text=f"{db:+.0f}")
         self.eq_preset_var.set(self.eq_plugin.preset_actual)
+        self._aplicar_eq_en_vivo_al_audio()
         self._dibujar_curva_eq()
 
     def _sync_eq_ui_from_plugin(self):
@@ -1389,6 +1547,10 @@ class MusicTCNApp(tk.Tk):
         widget.configure(state="disabled")
 
     def _on_close(self):
+        try:
+            self.audio_backend.detener()
+        except Exception:
+            pass
         try:
             self.eq_plugin.guardar_estado()
         except Exception:

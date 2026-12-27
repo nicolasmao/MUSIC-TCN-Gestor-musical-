@@ -413,4 +413,29 @@ python3 -m unittest test_sync_and_themes.py test_equalizer_plugin.py -v # Prueba
     - **10 presets integrados** (`Flat`, `Rock`, `Pop`, `Bass Boost`, `Classical`, `Jazz`, `Vocal`, `Electronic`, `Hip-Hop`, `Live`) + guardado/borrado de presets propios en `datos/eq_presets.json`.
     - Genera cadenas de filtro DSP reales (`equalizer=...`) para `mpv` / `ffplay` en reproducción local y modula el analizador de espectro en vivo.
 
+### Descargar e instalar en tu PC
+
+- **Opción 1 — Ejecutable listo para usar (sin instalar Python):**
+  1. Entrá a la pestaña **Releases** del repositorio en GitHub.
+  2. Descargá el paquete para tu sistema:
+     - **Windows:** `MUSICTCN-windows-x64.zip` → descomprimí y abrí `MUSICTCN.exe`.
+     - **Linux:** `MUSICTCN-linux-x64.tar.gz` → extraé y ejecutá `./MUSICTCN`.
+     - **macOS:** `MUSICTCN-macos.tar.gz` → extraé y ejecutá `./MUSICTCN`.
+  3. Los ejecutables se compilan automáticamente con GitHub Actions (`.github/workflows/build-release.yml`) en cada tag `v*`.
+- **Opción 2 — Desde el código fuente (un clic):**
+  - **Windows:** doble clic en `run_musictcn.bat`.
+  - **Linux / macOS:** `./run_musictcn.sh`.
+- **Opción 3 — Compilar tu propio ejecutable:**
+  ```bash
+  pip install pyinstaller
+  python build_executable.py   # Genera dist/MUSICTCN(.exe)
+  ```
+- **Audio real para archivos locales (`+ Archivos` / `+ Carpeta`):**
+  - Soporta `.mp3`, `.flac`, `.wav`, `.ogg`, `.m4a`, `.aac`, `.opus`, `.wma`.
+  - Instalá `mpv` (recomendado: volumen, pausa, seek y EQ en vivo) o `ffmpeg` (`ffplay`):
+    - Windows: `winget install mpv`
+    - Linux: `sudo apt install mpv`
+    - macOS: `brew install mpv`
+
+
 

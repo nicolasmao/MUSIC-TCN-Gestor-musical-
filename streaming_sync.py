@@ -32,11 +32,12 @@ import urllib.request
 from dataclasses import dataclass, asdict, field
 from typing import Dict, List, Optional, Tuple
 
+from app_paths import user_data_path
 from modelos import Cancion
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_SYNC_LINKS_PATH = os.path.join(BASE_DIR, "datos", "sync_links.json")
-DEFAULT_CONFIG_PATH = os.path.join(BASE_DIR, "datos", "config_local.json")
+DEFAULT_SYNC_LINKS_PATH = user_data_path("sync_links.json")
+DEFAULT_CONFIG_PATH = user_data_path("config_local.json")
 
 PLATAFORMAS_VALIDAS = ("ambos", "spotify", "youtube_music", "local")
 ETIQUETAS_PLATAFORMA = {
@@ -88,12 +89,16 @@ class TrackLink:
     duracion_seg: int = 210
     origen: str = "local"  # local | spotify | youtube_music | ambos
     ultimo_sync: Optional[str] = None
+    local_path: Optional[str] = None
 
     def tiene_spotify(self) -> bool:
         return bool(self.spotify_id or self.spotify_url)
 
     def tiene_ytmusic(self) -> bool:
         return bool(self.ytmusic_id or self.ytmusic_url)
+
+    def tiene_archivo_local(self) -> bool:
+        return bool(self.local_path and os.path.exists(self.local_path))
 
     def actualizar_origen(self):
         sp = self.tiene_spotify()
@@ -110,6 +115,8 @@ class TrackLink:
     def etiqueta_corta(self) -> str:
         sp = self.tiene_spotify()
         yt = self.tiene_ytmusic()
+        if self.local_path and not (sp or yt):
+            return "[AUD]"
         if sp and yt:
             return "[S+Y]"
         if sp:
@@ -134,6 +141,7 @@ class TrackLink:
             duracion_seg=int(data.get("duracion_seg", 210)),
             origen=str(data.get("origen", "local")),
             ultimo_sync=data.get("ultimo_sync"),
+            local_path=data.get("local_path"),
         )
 
 

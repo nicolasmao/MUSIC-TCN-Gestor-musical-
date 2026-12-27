@@ -17,10 +17,11 @@ import math
 import os
 from typing import Dict, List, Optional, Tuple
 
+from app_paths import user_data_path
 from audio_plugins import BANDAS_EQ_ESTANDAR, EqualizerPluginBase
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_EQ_PATH = os.path.join(BASE_DIR, "datos", "eq_presets.json")
+DEFAULT_EQ_PATH = user_data_path("eq_presets.json")
 
 MIN_DB = -12.0
 MAX_DB = 12.0

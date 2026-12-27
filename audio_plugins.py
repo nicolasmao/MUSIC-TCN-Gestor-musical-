@@ -167,17 +167,77 @@ class PluginRegistry:
 
 
 # ======================================================================
-# DETECCIÓN DE REPRODUCTOR LOCAL LIVIANO (OPCIONAL)
+# DETECCIÓN Y CONTROL DE REPRODUCTOR LOCAL LIVIANO (OPCIONAL)
 # ======================================================================
+AUDIO_EXTENSIONS = (".mp3", ".flac", ".wav", ".ogg", ".m4a", ".aac", ".opus", ".wma")
+
+
+def parsear_metadata_archivo(ruta: str) -> tuple[str, str]:
+    """
+    Extrae (titulo, artista) a partir del nombre del archivo.
+    Ej: '01 - Soda Stereo - De Música Ligera.mp3' -> ('De Música Ligera', 'Soda Stereo')
+        'Daft Punk - One More Time.flac'          -> ('One More Time', 'Daft Punk')
+    """
+    import os
+    import re
+
+    nombre = os.path.splitext(os.path.basename(ruta))[0].strip()
+    nombre = re.sub(r"^\d+[\s._-]+", "", nombre).strip()
+    if " - " in nombre:
+        artista, titulo = nombre.split(" - ", 1)
+        return (titulo.strip() or nombre, artista.strip() or "Desconocido")
+    return (nombre or "Sin título", "Archivo Local")
+
+
+def obtener_duracion_archivo(ruta: str, default: int = 210) -> int:
+    """Consulta la duración en segundos usando `ffprobe` si está disponible."""
+    if not shutil.which("ffprobe"):
+        return default
+    try:
+        out = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                ruta,
+            ],
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        ).decode("utf-8", errors="ignore").strip()
+        dur = int(round(float(out)))
+        return max(1, dur)
+    except Exception:
+        return default
+
+
+def escanear_carpeta_audio(carpeta: str) -> List[str]:
+    """Devuelve todas las rutas de archivos de audio soportados dentro de una carpeta."""
+    import os
+
+    encontrados: List[str] = []
+    if not os.path.isdir(carpeta):
+        return encontrados
+    for raiz, _dirs, archivos in os.walk(carpeta):
+        for nombre in sorted(archivos):
+            if os.path.splitext(nombre)[1].lower() in AUDIO_EXTENSIONS:
+                encontrados.append(os.path.join(raiz, nombre))
+    return encontrados
+
+
 class LocalAudioBackend:
     """
-    Si el usuario tiene `mpv`, `ffplay` o `mpg123` en el sistema, permite
-    reproducir archivos locales reales sin cargar librerías pesadas.
+    Motor de audio real liviano usando `mpv`, `ffplay` o `mpg123` si están
+    instalados en el sistema. Con `mpv` (Linux/macOS) soporta control en vivo
+    de volumen, pausa, seek y filtro EQ mediante IPC JSON sin reiniciar el audio.
     """
 
     def __init__(self):
         self._proc: Optional[subprocess.Popen] = None
         self.herramienta = self._detectar()
+        self._ipc_path: Optional[str] = None
+        self._ruta_actual: Optional[str] = None
+        self._pausado: bool = False
 
     @staticmethod
     def _detectar() -> Optional[str]:
@@ -186,30 +246,127 @@ class LocalAudioBackend:
                 return cmd
         return None
 
-    def reproducir_archivo(self, ruta: str, volumen: int = 75, af_filter: str = "") -> bool:
-        self.detener()
-        if not self.herramienta:
-            return False
+    def disponible(self) -> bool:
+        return self.herramienta is not None
+
+    def estado_motor(self) -> str:
         if self.herramienta == "mpv":
-            cmd = ["mpv", "--no-video", f"--volume={volumen}"]
+            return "mpv (audio real + volumen y EQ en vivo)"
+        if self.herramienta == "ffplay":
+            return "ffplay (audio real + EQ DSP)"
+        if self.herramienta == "mpg123":
+            return "mpg123 (audio real MP3)"
+        return "Sin motor local (instalá mpv o ffmpeg para audio real)"
+
+    def construir_comando(
+        self,
+        ruta: str,
+        volumen: int = 75,
+        af_filter: str = "",
+        start_sec: float = 0.0,
+        ipc_path: Optional[str] = None,
+    ) -> List[str]:
+        vol = max(0, min(100, int(volumen)))
+        if self.herramienta == "mpv":
+            cmd = ["mpv", "--no-video", "--really-quiet", f"--volume={vol}"]
+            if start_sec > 0.5:
+                cmd.append(f"--start={start_sec:.1f}")
             if af_filter:
                 cmd.append(f"--af=lavfi=[{af_filter}]")
+            if ipc_path:
+                cmd.append(f"--input-ipc-server={ipc_path}")
             cmd.append(ruta)
-        elif self.herramienta == "ffplay":
-            cmd = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "-volume", str(volumen)]
+            return cmd
+        if self.herramienta == "ffplay":
+            cmd = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "-volume", str(vol)]
+            if start_sec > 0.5:
+                cmd.extend(["-ss", f"{start_sec:.1f}"])
             if af_filter:
                 cmd.extend(["-af", af_filter])
             cmd.append(ruta)
-        else:
-            cmd = ["mpg123", "-q", ruta]
+            return cmd
+        return ["mpg123", "-q", ruta]
+
+    def _enviar_ipc(self, comando: List[object]) -> bool:
+        if self.herramienta != "mpv" or not self._ipc_path:
+            return False
+        import json
+        import os
+        import socket
+
+        if not hasattr(socket, "AF_UNIX") or not os.path.exists(self._ipc_path):
+            return False
         try:
-            self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(0.35)
+            sock.connect(self._ipc_path)
+            payload = (json.dumps({"command": comando}) + "\n").encode("utf-8")
+            sock.sendall(payload)
+            sock.close()
+            return True
+        except Exception:
+            return False
+
+    def reproducir_archivo(
+        self,
+        ruta: str,
+        volumen: int = 75,
+        af_filter: str = "",
+        start_sec: float = 0.0,
+    ) -> bool:
+        import os
+        import tempfile
+
+        self.detener()
+        if not self.herramienta or not os.path.exists(ruta):
+            return False
+        ipc_path = None
+        if self.herramienta == "mpv" and os.name != "nt":
+            ipc_path = os.path.join(tempfile.gettempdir(), f"musictcn_mpv_{os.getpid()}.sock")
+            if os.path.exists(ipc_path):
+                try:
+                    os.remove(ipc_path)
+                except OSError:
+                    pass
+        cmd = self.construir_comando(
+            ruta, volumen=volumen, af_filter=af_filter, start_sec=start_sec, ipc_path=ipc_path
+        )
+        try:
+            kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+            if os.name == "nt":
+                # Evitar ventana de consola negra en Windows
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            self._proc = subprocess.Popen(cmd, **kwargs)
+            self._ipc_path = ipc_path
+            self._ruta_actual = ruta
+            self._pausado = False
             return True
         except Exception:
             self._proc = None
+            self._ipc_path = None
             return False
 
+    def set_pausa(self, pausado: bool) -> bool:
+        self._pausado = bool(pausado)
+        return self._enviar_ipc(["set_property", "pause", self._pausado])
+
+    def set_volumen(self, volumen: int) -> bool:
+        vol = max(0, min(100, int(volumen)))
+        return self._enviar_ipc(["set_property", "volume", vol])
+
+    def set_filtro_eq(self, af_filter: str) -> bool:
+        val = f"lavfi=[{af_filter}]" if af_filter else ""
+        return self._enviar_ipc(["set_property", "af", val])
+
+    def seek(self, segundos: float) -> bool:
+        return self._enviar_ipc(["set_property", "time-pos", max(0.0, float(segundos))])
+
+    def esta_reproduciendo(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
     def detener(self):
+        import os
+
         if self._proc is not None and self._proc.poll() is None:
             self._proc.terminate()
             try:
@@ -217,6 +374,14 @@ class LocalAudioBackend:
             except Exception:
                 self._proc.kill()
         self._proc = None
+        if self._ipc_path and os.path.exists(self._ipc_path):
+            try:
+                os.remove(self._ipc_path)
+            except OSError:
+                pass
+        self._ipc_path = None
+        self._ruta_actual = None
+        self._pausado = False
 
 
 def abrir_url_streaming(url: str) -> bool:

@@ -4,4 +4,8 @@ __pycache__/
 venv/
 datos/config_local.json
 datos/eq_presets.json
+build/
+dist/
+release_pkg/
+*.spec
 *.tmp

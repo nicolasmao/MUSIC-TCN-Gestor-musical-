@@ -1,0 +1,11 @@
+# Dependencias OPCIONALES para MUSICTCN.
+# La app principal funciona 100% con la librería estándar de Python (tkinter + urllib).
+#
+# Instalá lo que necesites según tu uso:
+#   pip install -r requirements-optional.txt
+
+# Búsqueda directa en YouTube Music sin API key:
+ytmusicapi>=1.7.0
+
+# Empaquetado como ejecutable independiente (.exe / Linux / macOS):
+pyinstaller>=6.0.0
