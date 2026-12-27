@@ -382,3 +382,30 @@ Transcripciones de sesiones reales de la app: `demo_v1.txt`, `demo_v2.txt`,
 - Clase `Usuario` con gustos/historial para recomendaciones personalizadas (opción 16).
 - Pesos reales en las aristas del grafo y camino mínimo ponderado con Dijkstra.
 - Persistencia de canciones agregadas.
+
+## Interfaz Gráfica — MUSICTCN Winamp Sync Edition
+
+La interfaz liviana `musictcn_ui.py` funciona exclusivamente con **`tkinter` de la librería estándar** (sin dependencias externas obligatorias) y se conecta directamente a `CatalogoMusical` (v7).
+
+```bash
+python3 musictcn_ui.py                          # Inicia el reproductor estilo Winamp
+python3 -m unittest test_sync_and_themes.py -v  # Pruebas de skins, sync, volumen y plugins
+```
+
+### Qué incluye
+
+- **4 máscaras (skins) tipo Winamp** intercambiables en vivo desde `themes.py` (y extensibles con `datos/skins_custom.json`):
+  1. `Winamp Classic '98` (`classic`)
+  2. `Obsidian Gold` (`obsidian`)
+  3. `Cyber Synthwave` (`synthwave`)
+  4. `Arctic Silver` (`arctic`)
+- **Sincronización y cambio entre Spotify y YouTube Music (`streaming_sync.py`)**:
+  - Elección del usuario (`Sincronizado (S+Y)`, `Spotify Web`, `YouTube Music Web` o `Local`).
+  - Acceso directo al reproductor web de cada plataforma sin descargar las apps.
+  - Emparejamiento difuso por título + artista e importación/exportación de playlists (`JSON`, `CSV`, `M3U8`).
+  - Vínculos persistidos en `datos/sync_links.json` sin modificar `modelos.py` ni las versiones `v1..v7`.
+  - Soporte opcional de APIs reales mediante variables de entorno (`SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `YTMUSIC_API_KEY`) o desde el botón **Config APIs** (guardado localmente en `datos/config_local.json`, ignorado en `.gitignore`), además de `ytmusicapi` si está instalado.
+- **Control de volumen y arquitectura lista para Ecualizador (`audio_plugins.py`)**:
+  - Regulador de volumen `0–100%`, botón `MUTE` y lectura en decibeles (`dB`), con persistencia local.
+  - Slot desplegable **`EQ: Pronto`** respaldado por `EqualizerPluginBase` y `PluginRegistry`, listo para enchufar el plugin de ecualizador en una próxima iteración.
+
