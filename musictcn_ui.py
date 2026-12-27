@@ -23,7 +23,7 @@ from __future__ import annotations
 import os
 import random
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Dict, List, Optional
 
 from audio_plugins import (
@@ -31,6 +31,7 @@ from audio_plugins import (
     VolumeController,
     abrir_url_streaming,
 )
+from equalizer_plugin import WinampEqualizerPlugin
 from gestor_musica_v7 import CatalogoMusical
 from modelos import Cancion
 from streaming_sync import (
@@ -182,6 +183,11 @@ class MusicTCNApp(tk.Tk):
         self.volume.agregar_listener(self._on_volume_change)
 
         self.plugins = PluginRegistry()
+        self.eq_plugin = WinampEqualizerPlugin()
+        self.plugins.registrar(self.eq_plugin, activar=True)
+        self._eq_updating = False
+        self._eq_sliders: Dict[str, tk.Scale] = {}
+        self._eq_val_labels: Dict[str, tk.Label] = {}
 
         # Estado de reproducción
         self.playlist: List[Cancion] = self.catalogo.listar()
@@ -394,15 +400,15 @@ class MusicTCNApp(tk.Tk):
         self.lbl_vol = tk.Label(vrow, text="75% (-2.5 dB)", font=("Courier", 9, "bold"), width=14, anchor="e")
         self.lbl_vol.pack(side="left")
 
-        # Slot reservado para futuro plugin de ecualizador
+        # Botón para mostrar/ocultar el plugin de ecualizador de 10 bandas
         self.btn_eq = self._reg(
             tk.Button(
                 vrow,
-                text="EQ: Pronto ▾",
+                text="EQ ▾",
                 font=("Courier", 8, "bold"),
                 bd=1,
                 relief="raised",
-                padx=6,
+                padx=8,
                 command=self._toggle_eq_drawer,
                 cursor="hand2",
             ),
@@ -411,51 +417,125 @@ class MusicTCNApp(tk.Tk):
         self.btn_eq.pack(side="right", padx=(8, 0))
 
     def _construir_drawer_eq(self, parent):
+        # Fila superior: ON / AUTO / Presets / Guardar / Borrar / Reset
         hdr = self._reg(tk.Frame(parent), "panel")
-        hdr.pack(fill="x")
+        hdr.pack(fill="x", pady=(0, 4))
 
-        plugin = self.plugins.obtener_activo()
-        self.lbl_eq_title = tk.Label(
-            hdr,
-            text=f"Ecualizador — {plugin.nombre} (arquitectura lista)",
-            font=("Courier", 9, "bold"),
+        b_cfg = {"font": ("Courier", 8, "bold"), "bd": 1, "relief": "raised", "padx": 5, "cursor": "hand2"}
+        self.btn_eq_on = self._reg(
+            tk.Button(hdr, text="ON", width=4, command=self._toggle_eq_on, **b_cfg), "btn"
         )
-        self.lbl_eq_title.pack(side="left")
+        self.btn_eq_on.pack(side="left", padx=(0, 2))
 
-        self.lbl_eq_badge = tk.Label(hdr, text="[BYPASS]", font=("Courier", 8, "bold"))
+        self.btn_eq_auto = self._reg(
+            tk.Button(hdr, text="AUTO", width=5, command=self._toggle_eq_auto, **b_cfg), "btn"
+        )
+        self.btn_eq_auto.pack(side="left", padx=(0, 6))
+
+        self.lbl_eq_preset = tk.Label(hdr, text="Preset:", font=("Courier", 8))
+        self.lbl_eq_preset.pack(side="left", padx=(0, 2))
+
+        self.eq_preset_var = tk.StringVar(value=self.eq_plugin.preset_actual)
+        self.combo_eq_preset = ttk.Combobox(
+            hdr,
+            textvariable=self.eq_preset_var,
+            values=self.eq_plugin.listar_presets(),
+            state="readonly",
+            width=12,
+            font=("Courier", 8),
+        )
+        self.combo_eq_preset.pack(side="left", padx=(0, 4))
+        self.combo_eq_preset.bind("<<ComboboxSelected>>", self._on_eq_preset_selected)
+
+        self._reg(tk.Button(hdr, text="Guardar", command=self._guardar_eq_preset_ui, **b_cfg), "btn").pack(side="left", padx=1)
+        self._reg(tk.Button(hdr, text="Borrar", command=self._borrar_eq_preset_ui, **b_cfg), "btn").pack(side="left", padx=1)
+        self._reg(tk.Button(hdr, text="Reset", command=self._reset_eq_ui, **b_cfg), "btn").pack(side="left", padx=1)
+
+        self.lbl_eq_badge = tk.Label(hdr, text="BYPASS", font=("Courier", 8, "bold"))
         self.lbl_eq_badge.pack(side="right")
 
+        # Curva de respuesta en frecuencia en vivo
+        self.eq_curve_canvas = tk.Canvas(parent, height=44, highlightthickness=1, bd=0)
+        self.eq_curve_canvas.pack(fill="x", pady=(0, 4))
+        self.eq_curve_canvas.bind("<Configure>", lambda _e: self._dibujar_curva_eq())
+
+        # Fila de sliders: Preamp + separador + 10 bandas
         bars = self._reg(tk.Frame(parent), "panel")
-        bars.pack(fill="x", pady=(6, 2))
-        for banda in plugin.bandas():
+        bars.pack(fill="x")
+
+        # Preamp
+        pre_col = self._reg(tk.Frame(bars, padx=3), "panel")
+        pre_col.pack(side="left")
+        self.lbl_preamp_val = tk.Label(pre_col, text="+0.0", font=("Courier", 7, "bold"), width=4)
+        self.lbl_preamp_val.pack()
+        self._reg(self.lbl_preamp_val, "muted_panel")
+        self.scale_preamp = tk.Scale(
+            pre_col,
+            from_=12,
+            to=-12,
+            resolution=0.5,
+            orient="vertical",
+            length=66,
+            showvalue=False,
+            width=9,
+            sliderlength=11,
+            bd=1,
+            highlightthickness=0,
+            command=self._on_preamp_change,
+        )
+        self.scale_preamp.set(self.eq_plugin.preamp)
+        self.scale_preamp.pack()
+        self._reg(self.scale_preamp, "eq_scale")
+        lbl_pre = tk.Label(pre_col, text="PRE", font=("Courier", 7, "bold"))
+        lbl_pre.pack()
+        self._reg(lbl_pre, "muted_panel")
+
+        sep = tk.Frame(bars, width=2)
+        sep.pack(side="left", fill="y", padx=4, pady=4)
+        self._reg(sep, "header")
+
+        # 10 bandas de frecuencia
+        ganancias = self.eq_plugin.obtener_ganancias()
+        for banda in self.eq_plugin.bandas():
             col = self._reg(tk.Frame(bars), "panel")
             col.pack(side="left", expand=True)
+
+            val_lbl = tk.Label(col, text=f"{ganancias[banda]:+.0f}", font=("Courier", 7), width=4)
+            val_lbl.pack()
+            self._reg(val_lbl, "muted_panel")
+            self._eq_val_labels[banda] = val_lbl
+
             s = tk.Scale(
                 col,
                 from_=12,
                 to=-12,
+                resolution=0.5,
                 orient="vertical",
-                length=58,
+                length=66,
                 showvalue=False,
-                state="disabled",
-                width=8,
-                sliderlength=10,
+                width=9,
+                sliderlength=11,
                 bd=1,
                 highlightthickness=0,
+                command=lambda v, b=banda: self._on_eq_band_change(b, v),
             )
-            s.set(0)
+            s.set(ganancias[banda])
             s.pack()
+            self._eq_sliders[banda] = s
+            self._reg(s, "eq_scale")
+
             lbl = tk.Label(col, text=banda.replace(" Hz", "").replace(" kHz", "k"), font=("Courier", 7))
             lbl.pack()
             self._reg(lbl, "muted_panel")
-            self._reg(s, "eq_scale")
 
-        self.lbl_eq_note = tk.Label(
+        self.lbl_eq_title = tk.Label(
             parent,
-            text="Próximamente: conectar plugin real heredando EqualizerPluginBase en audio_plugins.py",
-            font=("Courier", 8),
+            text=f"{self.eq_plugin.nombre} v{self.eq_plugin.version} — filtro DSP activo en reproducción local (mpv/ffplay)",
+            font=("Courier", 7),
         )
-        self.lbl_eq_note.pack(anchor="w", pady=(4, 0))
+        self.lbl_eq_title.pack(anchor="w", pady=(3, 0))
+        self.lbl_eq_note = self.lbl_eq_title
+        self._sync_eq_ui_from_plugin()
 
     def _construir_deck_tabs(self, parent):
         self.notebook = ttk.Notebook(parent)
@@ -688,11 +768,12 @@ class MusicTCNApp(tk.Tk):
 
         # Labels varios
         self.lbl_vol.configure(bg=s.bg_panel, fg=s.text_fg)
-        self.lbl_eq_title.configure(bg=s.bg_panel, fg=s.text_fg)
-        self.lbl_eq_badge.configure(bg=s.bg_panel, fg=s.text_muted)
-        self.lbl_eq_note.configure(bg=s.bg_panel, fg=s.text_muted)
+        self.lbl_eq_title.configure(bg=s.bg_panel, fg=s.text_muted)
+        self.lbl_eq_preset.configure(bg=s.bg_panel, fg=s.text_muted)
+        self.lbl_eq_badge.configure(bg=s.bg_panel, fg=s.status_play if self.eq_plugin.activo() else s.text_muted)
         self.lbl_pl_count.configure(bg=s.bg_panel, fg=s.text_muted)
         self.lbl_providers_status.configure(bg=s.bg_panel, fg=s.text_muted)
+        self.eq_curve_canvas.configure(bg=s.lcd_bg, highlightbackground=s.lcd_border)
 
         # Listas e inputs
         for lb in (self.listbox_playlist, self.listbox_search):
@@ -701,6 +782,7 @@ class MusicTCNApp(tk.Tk):
             tx.configure(bg=s.list_bg, fg=s.list_fg, insertbackground=s.lcd_fg)
         self.entry_search.configure(bg=s.list_bg, fg=s.list_fg, insertbackground=s.lcd_fg)
 
+        self._sync_eq_ui_from_plugin()
         self._dibujar_espectro()
 
     # ------------------------------------------------------------------
@@ -759,6 +841,8 @@ class MusicTCNApp(tk.Tk):
         return max(30, self.sync_manager.store.obtener_link(c).duracion_seg)
 
     def _mostrar_cancion(self, cancion: Cancion):
+        if self.eq_plugin.aplicar_auto_por_genero(cancion.genero):
+            self._sync_eq_ui_from_plugin()
         link = self.sync_manager.store.obtener_link(cancion)
         self._marquee_offset = 0
         self.lbl_track_title.configure(text=f"{self.current_index + 1:02d}. {cancion.titulo} — {cancion.artista}")
@@ -860,10 +944,151 @@ class MusicTCNApp(tk.Tk):
         self.eq_open = not self.eq_open
         if self.eq_open:
             self.eq_drawer.pack(fill="x", pady=(4, 0), before=self.deck_frame)
-            self.btn_eq.configure(text="EQ: Pronto ▴", relief="sunken")
+            self._sync_eq_ui_from_plugin()
         else:
             self.eq_drawer.pack_forget()
-            self.btn_eq.configure(text="EQ: Pronto ▾", relief="raised")
+        self._actualizar_boton_eq()
+
+    def _actualizar_boton_eq(self):
+        flecha = "▴" if self.eq_open else "▾"
+        estado = "EQ ON" if self.eq_plugin.activo() else "EQ"
+        self.btn_eq.configure(
+            text=f"{estado} {flecha}",
+            relief="sunken" if (self.eq_open or self.eq_plugin.activo()) else "raised",
+        )
+
+    def _toggle_eq_on(self):
+        self.eq_plugin.set_activo(not self.eq_plugin.activo())
+        self.eq_plugin.guardar_estado()
+        self._sync_eq_ui_from_plugin()
+
+    def _toggle_eq_auto(self):
+        self.eq_plugin.set_auto(not self.eq_plugin.auto)
+        if self.eq_plugin.auto and self.playlist:
+            self.eq_plugin.aplicar_auto_por_genero(self.playlist[self.current_index].genero)
+        self.eq_plugin.guardar_estado()
+        self._sync_eq_ui_from_plugin()
+
+    def _on_eq_preset_selected(self, _event=None):
+        nombre = self.eq_preset_var.get()
+        if self.eq_plugin.aplicar_preset(nombre):
+            self.eq_plugin.guardar_estado()
+            self._sync_eq_ui_from_plugin()
+
+    def _guardar_eq_preset_ui(self):
+        nombre = simpledialog.askstring(
+            "Guardar Preset EQ",
+            "Nombre del preset personalizado:",
+            parent=self,
+        )
+        if not nombre:
+            return
+        try:
+            self.eq_plugin.guardar_preset_usuario(nombre)
+            self.combo_eq_preset.configure(values=self.eq_plugin.listar_presets())
+            self._sync_eq_ui_from_plugin()
+        except ValueError as exc:
+            messagebox.showwarning("Preset inválido", str(exc))
+
+    def _borrar_eq_preset_ui(self):
+        nombre = self.eq_preset_var.get()
+        if not self.eq_plugin.es_preset_usuario(nombre):
+            messagebox.showinfo("Preset protegido", "Solo se pueden borrar presets personalizados.")
+            return
+        self.eq_plugin.eliminar_preset_usuario(nombre)
+        self.combo_eq_preset.configure(values=self.eq_plugin.listar_presets())
+        self._sync_eq_ui_from_plugin()
+
+    def _reset_eq_ui(self):
+        self.eq_plugin.reset()
+        self.eq_plugin.guardar_estado()
+        self._sync_eq_ui_from_plugin()
+
+    def _on_preamp_change(self, valor: str):
+        if self._eq_updating:
+            return
+        self.eq_plugin.set_preamp(float(valor))
+        self.lbl_preamp_val.configure(text=f"{self.eq_plugin.preamp:+.1f}")
+        self._dibujar_curva_eq()
+
+    def _on_eq_band_change(self, banda: str, valor: str):
+        if self._eq_updating:
+            return
+        db = float(valor)
+        self.eq_plugin.set_ganancia(banda, db)
+        self._eq_val_labels[banda].configure(text=f"{db:+.0f}")
+        self.eq_preset_var.set(self.eq_plugin.preset_actual)
+        self._dibujar_curva_eq()
+
+    def _sync_eq_ui_from_plugin(self):
+        self._eq_updating = True
+        try:
+            self.combo_eq_preset.configure(values=self.eq_plugin.listar_presets())
+            self.eq_preset_var.set(self.eq_plugin.preset_actual)
+            self.scale_preamp.set(self.eq_plugin.preamp)
+            self.lbl_preamp_val.configure(text=f"{self.eq_plugin.preamp:+.1f}")
+            ganancias = self.eq_plugin.obtener_ganancias()
+            for banda, s in self._eq_sliders.items():
+                val = ganancias.get(banda, 0.0)
+                s.set(val)
+                self._eq_val_labels[banda].configure(text=f"{val:+.0f}")
+            resumen, _detalle = self.eq_plugin.construir_resumen()
+            activo = self.eq_plugin.activo()
+            self.btn_eq_on.configure(
+                relief="sunken" if activo else "raised",
+                bg=self.skin.btn_play_bg if activo else self.skin.btn_bg,
+                fg=self.skin.btn_play_fg if activo else self.skin.btn_fg,
+            )
+            self.btn_eq_auto.configure(
+                relief="sunken" if self.eq_plugin.auto else "raised",
+                bg=self.skin.btn_play_bg if self.eq_plugin.auto else self.skin.btn_bg,
+                fg=self.skin.btn_play_fg if self.eq_plugin.auto else self.skin.btn_fg,
+            )
+            self.lbl_eq_badge.configure(
+                text=resumen,
+                fg=self.skin.status_play if activo else self.skin.text_muted,
+            )
+            self._actualizar_boton_eq()
+            self._dibujar_curva_eq()
+        finally:
+            self._eq_updating = False
+
+    def _dibujar_curva_eq(self):
+        c = self.eq_curve_canvas
+        c.delete("all")
+        w = max(c.winfo_width(), 160)
+        h = max(c.winfo_height(), 40)
+        pad_x, pad_y = 8, 5
+        mid_y = h / 2.0
+
+        # Líneas guía (+12 dB, 0 dB, -12 dB)
+        c.create_line(pad_x, mid_y, w - pad_x, mid_y, fill=self.skin.lcd_dim, dash=(3, 3))
+        c.create_text(pad_x + 2, pad_y + 4, text="+12", fill=self.skin.lcd_dim, font=("Courier", 6), anchor="w")
+        c.create_text(pad_x + 2, h - pad_y - 4, text="-12", fill=self.skin.lcd_dim, font=("Courier", 6), anchor="w")
+
+        curva = self.eq_plugin.curva_respuesta_db(puntos=40)
+        coords: List[float] = []
+        span_w = max(1.0, w - pad_x * 2)
+        span_h = max(1.0, h - pad_y * 2)
+        for i, db in enumerate(curva):
+            x = pad_x + (i / max(1, len(curva) - 1)) * span_w
+            norm = (12.0 - db) / 24.0
+            y = pad_y + norm * span_h
+            coords.extend([x, y])
+
+        color_linea = self.skin.lcd_fg if self.eq_plugin.activo() else self.skin.lcd_dim
+        if len(coords) >= 4:
+            # Área sutil bajo la curva hasta 0 dB
+            poly = [pad_x, mid_y] + coords + [w - pad_x, mid_y]
+            c.create_polygon(poly, fill=self.skin.viz_bg, outline="")
+            c.create_line(*coords, fill=color_linea, width=2, smooth=True)
+
+        # Marcadores por banda
+        vals = [self.eq_plugin.obtener_ganancias()[b] for b in self.eq_plugin.bandas()]
+        for i, g in enumerate(vals):
+            x = pad_x + (i / max(1, len(vals) - 1)) * span_w
+            y = pad_y + ((12.0 - max(-12.0, min(12.0, g + (self.eq_plugin.preamp * 0.5 if self.eq_plugin.activo() else 0.0)))) / 24.0) * span_h
+            c.create_oval(x - 2, y - 2, x + 2, y + 2, fill=self.skin.slider_thumb if self.eq_plugin.activo() else self.skin.lcd_dim, outline="")
 
     def _toggle_deck(self):
         self.deck_open = not self.deck_open
@@ -904,12 +1129,12 @@ class MusicTCNApp(tk.Tk):
                 self.seek_slider.set(pct)
             self.lbl_clock.configure(text=formatear_tiempo(int(self.elapsed_sec)))
 
-            # Animar barras moduladas por el volumen efectivo
+            # Animar barras moduladas por el volumen efectivo y el EQ activo
             escala = max(0.12, self.volume.nivel_efectivo / 100.0)
             for i in range(self.NUM_BARRAS):
-                # Curva tipo audio (más energía en graves/medios)
                 curva = 1.0 - 0.35 * (i / max(1, self.NUM_BARRAS - 1))
-                target = random.uniform(0.18, 1.0) * escala * curva
+                eq_mult = self.eq_plugin.factor_escala_banda(i, self.NUM_BARRAS)
+                target = min(1.0, random.uniform(0.18, 1.0) * escala * curva * eq_mult)
                 self._bar_levels[i] = 0.55 * self._bar_levels[i] + 0.45 * target
                 if self._bar_levels[i] > self._bar_peaks[i]:
                     self._bar_peaks[i] = self._bar_levels[i]
@@ -1164,6 +1389,10 @@ class MusicTCNApp(tk.Tk):
         widget.configure(state="disabled")
 
     def _on_close(self):
+        try:
+            self.eq_plugin.guardar_estado()
+        except Exception:
+            pass
         if self._tick_job is not None:
             try:
                 self.after_cancel(self._tick_job)

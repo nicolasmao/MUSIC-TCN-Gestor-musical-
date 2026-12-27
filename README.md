@@ -388,8 +388,8 @@ Transcripciones de sesiones reales de la app: `demo_v1.txt`, `demo_v2.txt`,
 La interfaz liviana `musictcn_ui.py` funciona exclusivamente con **`tkinter` de la librería estándar** (sin dependencias externas obligatorias) y se conecta directamente a `CatalogoMusical` (v7).
 
 ```bash
-python3 musictcn_ui.py                          # Inicia el reproductor estilo Winamp
-python3 -m unittest test_sync_and_themes.py -v  # Pruebas de skins, sync, volumen y plugins
+python3 musictcn_ui.py                                                  # Inicia el reproductor estilo Winamp
+python3 -m unittest test_sync_and_themes.py test_equalizer_plugin.py -v # Pruebas de skins, sync, volumen y EQ
 ```
 
 ### Qué incluye
@@ -405,7 +405,12 @@ python3 -m unittest test_sync_and_themes.py -v  # Pruebas de skins, sync, volume
   - Emparejamiento difuso por título + artista e importación/exportación de playlists (`JSON`, `CSV`, `M3U8`).
   - Vínculos persistidos en `datos/sync_links.json` sin modificar `modelos.py` ni las versiones `v1..v7`.
   - Soporte opcional de APIs reales mediante variables de entorno (`SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `YTMUSIC_API_KEY`) o desde el botón **Config APIs** (guardado localmente en `datos/config_local.json`, ignorado en `.gitignore`), además de `ytmusicapi` si está instalado.
-- **Control de volumen y arquitectura lista para Ecualizador (`audio_plugins.py`)**:
+- **Control de volumen y Ecualizador gráfico de 10 bandas (`audio_plugins.py` + `equalizer_plugin.py`)**:
   - Regulador de volumen `0–100%`, botón `MUTE` y lectura en decibeles (`dB`), con persistencia local.
-  - Slot desplegable **`EQ: Pronto`** respaldado por `EqualizerPluginBase` y `PluginRegistry`, listo para enchufar el plugin de ecualizador en una próxima iteración.
+  - Plugin `WinampEqualizerPlugin` conectado a `PluginRegistry` (`EQ ▾` / `EQ ON ▾`):
+    - **Preamp** (`-12` a `+12 dB`) + **10 bandas** clásicas (`60 Hz` a `16 kHz`) + curva de respuesta en vivo.
+    - Interruptor **ON/BYPASS** y modo **AUTO** (aplica el preset sugerido según el género de la canción).
+    - **10 presets integrados** (`Flat`, `Rock`, `Pop`, `Bass Boost`, `Classical`, `Jazz`, `Vocal`, `Electronic`, `Hip-Hop`, `Live`) + guardado/borrado de presets propios en `datos/eq_presets.json`.
+    - Genera cadenas de filtro DSP reales (`equalizer=...`) para `mpv` / `ffplay` en reproducción local y modula el analizador de espectro en vivo.
+
 

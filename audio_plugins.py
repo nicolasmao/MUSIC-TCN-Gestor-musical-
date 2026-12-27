@@ -186,14 +186,20 @@ class LocalAudioBackend:
                 return cmd
         return None
 
-    def reproducir_archivo(self, ruta: str, volumen: int = 75) -> bool:
+    def reproducir_archivo(self, ruta: str, volumen: int = 75, af_filter: str = "") -> bool:
         self.detener()
         if not self.herramienta:
             return False
         if self.herramienta == "mpv":
-            cmd = ["mpv", "--no-video", f"--volume={volumen}", ruta]
+            cmd = ["mpv", "--no-video", f"--volume={volumen}"]
+            if af_filter:
+                cmd.append(f"--af=lavfi=[{af_filter}]")
+            cmd.append(ruta)
         elif self.herramienta == "ffplay":
-            cmd = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "-volume", str(volumen), ruta]
+            cmd = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "-volume", str(volumen)]
+            if af_filter:
+                cmd.extend(["-af", af_filter])
+            cmd.append(ruta)
         else:
             cmd = ["mpg123", "-q", ruta]
         try:

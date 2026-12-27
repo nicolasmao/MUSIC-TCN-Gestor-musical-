@@ -3,4 +3,5 @@ __pycache__/
 .venv/
 venv/
 datos/config_local.json
+datos/eq_presets.json
 *.tmp
